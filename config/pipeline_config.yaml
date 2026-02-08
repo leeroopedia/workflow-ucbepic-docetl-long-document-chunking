@@ -1,0 +1,87 @@
+# Long Document Chunking Pipeline Configuration
+# =============================================
+#
+# This configuration defines the split-gather-map-reduce pipeline
+# for processing documents that exceed LLM context windows.
+#
+# Customize the parameters below for your use case.
+
+# Global settings
+model: "gpt-4o"
+context_limit: 128000
+
+# Input dataset
+input_type: "json"
+input_path: "examples/sample_data.json"
+
+# Output settings
+output_type: "json"
+output_path: "output/results.json"
+
+# Step 1 & 2: Split Operation
+# Divides documents into chunks of a fixed token size.
+split:
+  name: "split_doc"
+  split_key: "extracted_text"             # Document field containing the text
+  method: "token_count"                    # "token_count" or "delimiter"
+  method_kwargs:
+    num_tokens: 4000                       # Tokens per chunk (adjust based on model)
+  model: "gpt-4o"                          # Model for tokenizer selection
+
+# Step 3: Gather Operation
+# Enriches each chunk with surrounding context.
+gather:
+  name: "gather_context"
+  content_key: "extracted_text_chunk"       # Must match: {split_key}_chunk
+  doc_id_key: "split_doc_id"               # Must match: {split.name}_id
+  order_key: "split_doc_chunk_num"          # Must match: {split.name}_chunk_num
+  peripheral_chunks:
+    previous:
+      tail:
+        count: 1                           # Include 1 previous chunk as context
+    next:
+      head:
+        count: 1                           # Include 1 next chunk as context
+  # doc_header_key: "headers"              # Uncomment if using header extraction
+
+# Step 4: Map Operation (LLM-powered)
+# Processes each enriched chunk independently.
+map:
+  name: "process_chunk"
+  prompt: |
+    Analyze the following section of a document.
+
+    {{ input.extracted_text_chunk_rendered }}
+
+    Focus only on the content between the "Begin Main Chunk" and "End Main Chunk"
+    markers. Use the surrounding context for understanding but do not analyze it
+    directly.
+
+    Extract the key themes and findings from this section.
+  output_schema:
+    themes: "list[str]"
+    findings: "str"
+  model: "gpt-4o"
+
+# Step 5: Reduce Operation (LLM-powered)
+# Merges chunk-level results into a document-level summary.
+reduce:
+  name: "merge_results"
+  reduce_key: "split_doc_id"               # Group by document ID
+  prompt: |
+    You are given analysis results from multiple sections of the same document.
+    Merge these into a single coherent summary.
+
+    {% for item in inputs %}
+    --- Section {{ item.split_doc_chunk_num }} ---
+    Themes: {{ item.themes }}
+    Findings: {{ item.findings }}
+    {% endfor %}
+
+    Produce a unified list of themes and a consolidated findings summary.
+    Remove any duplicates across sections.
+  output_schema:
+    themes: "list[str]"
+    findings: "str"
+  pass_through: true
+  model: "gpt-4o"
